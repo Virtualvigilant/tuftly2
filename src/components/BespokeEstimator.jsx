@@ -1,6 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { Check, Copy, Instagram, MessageCircle } from 'lucide-react';
 import { buildInstagramUrl, buildWhatsAppUrl, formatKES } from '../data/tuftlyConfig';
+import { submitInquiry } from '../data/studioRecords';
 
 const PIECE_TYPES = [
   { id: 'rug', label: 'Custom Rug', sub: 'Any shape or dimension' },
@@ -118,7 +119,30 @@ export default function BespokeEstimator() {
     notes.trim() ? `\n• Notes: ${notes.trim()}` : ''
   }\n\nPlease let me know your earliest studio slot!`;
 
+  // Log each distinct brief once as a studio inquiry (never blocks the visitor).
+  const lastLoggedBriefRef = useRef('');
+  const logInquiry = (channel) => {
+    const key = `${channel}|${briefText}`;
+    if (lastLoggedBriefRef.current === key) return;
+    lastLoggedBriefRef.current = key;
+    submitInquiry({
+      source: channel,
+      pieceType,
+      sizeDescription: estimate.sizeDescription,
+      widthCm: pieceType === 'rug' ? rugWidth : null,
+      lengthCm: pieceType === 'rug' ? rugLength : null,
+      finish: estimate.finish.label,
+      palette: estimate.palette.name,
+      estimateLow: estimate.low,
+      estimateHigh: estimate.high,
+      notes: notes.trim(),
+    }).catch(() => {
+      lastLoggedBriefRef.current = '';
+    });
+  };
+
   const handleInstagramCopy = async () => {
+    logInquiry('instagram');
     try {
       await navigator.clipboard.writeText(briefText);
       setCopied(true);
@@ -358,6 +382,7 @@ export default function BespokeEstimator() {
                 target="_blank"
                 rel="noreferrer"
                 className="btn btn-rose"
+                onClick={() => logInquiry('whatsapp')}
               >
                 <MessageCircle size={17} />
                 Send Brief on WhatsApp

@@ -15,14 +15,35 @@ Open **http://localhost:5173/** in your browser. To preview on your phone over t
 npm run dev -- --host
 ```
 
+## Database (Supabase)
+
+The catalog, client quotes, website inquiries and orders live in the **Tuftly** Supabase project.
+
+- Schema & security rules: `supabase/migrations/` (apply in filename order)
+- Starter catalog: `supabase/seed.sql` (safe to re-run)
+- The site reads two public settings from `.env.local` (not committed):
+
+```
+VITE_SUPABASE_URL=https://zfsrwwnsbwirstsoqevv.supabase.co
+VITE_SUPABASE_PUBLISHABLE_KEY=sb_publishable_...
+```
+
+**On Vercel:** add the same two variables under *Project → Settings → Environment Variables*, then redeploy. Without them the storefront shows the built-in starter catalog and the admin can't sign in.
+
+New inquiries (from the Bespoke Estimator) and saved quotes can be viewed in the Supabase dashboard → *Table Editor*.
+
 ## Studio Admin (Add, Edit & Remove Products)
 
-Open **http://localhost:5173/#admin** (or click **Studio Admin** in the footer of the site):
+Open **http://localhost:5173/admin** (or click **Studio Admin** in the footer of the site):
 
-- **Default Passcode:** `tuftly2026` (change `adminPasscode` anytime in `src/data/tuftlyConfig.js`)
-- Add new rugs, wall art, or handbags with multiple sizes, `KSh` prices, yarn colour swatches, and real photo uploads straight from your computer or phone.
-- Edit or remove any piece — changes show immediately on the live storefront.
-- Use **Export JSON** to back up your catalog, or **Copy Code** to paste your updated `PRODUCTS` list directly into `src/data/tuftlyConfig.js` before publishing online.
+- Enter your studio email and tap **Email Me a Sign-in Link**, then open the link in the email. Only emails listed in the `admin_users` table can sign in — new sign-ups are turned off.
+- Add new rugs, wall art, or handbags with multiple sizes, `KSh` prices, yarn colour swatches, and real photo uploads (stored in Supabase Storage).
+- Edit or remove any piece — changes go live for every visitor immediately.
+- Client quotes are saved online when you save, print or share them, so the QR code's "see it on your floor" preview works on the customer's phone.
+- Use **Export JSON** to back up your catalog and **Import JSON** to restore one.
+
+To add another admin: create the user in Supabase → *Authentication → Users → Add user*, then run
+`insert into admin_users (user_id) select id from auth.users where email = 'their@email.com';` in the SQL editor.
 
 ## Updating Contact Details, Prices & Products
 
@@ -32,7 +53,7 @@ All business details, prices, rug size tiers, and products live in one file:
   - `BRAND_CONFIG.whatsappNumber` — already set to `254118899336` (`0118899336`)
   - `BRAND_CONFIG.instagramHandle` — update to your real Instagram username (without `@`)
   - `BRAND_CONFIG.email` — update to your studio email
-  - `PRODUCTS` — edit titles, descriptions, size options, and `KSh` prices
+  - `PRODUCTS` — the starter catalog (used only when the database isn't connected; edit live pieces in Studio Admin)
   - `RUG_PRICING_TIERS` & `OTHER_PRICING_SUMMARY` — update your studio rate card
 
 ## Replacing Placeholder Photography with Your Own Pieces
@@ -47,7 +68,8 @@ This project is pre-configured for Vercel via `vercel.json` (Vite build settings
 1. Push this folder to a GitHub repository.
 2. Sign in at [vercel.com](https://vercel.com) → **Add New Project** → import your `tuftly` repo.
 3. Vercel automatically detects **Vite** (`npm run build` → `dist`). Click **Deploy**.
-4. Once live, your storefront is at `https://your-project.vercel.app` and your Studio Admin is at `https://your-project.vercel.app/admin` (or `/#admin`).
+4. Add the two `VITE_SUPABASE_*` environment variables (see **Database** above) before deploying.
+5. Once live, your storefront is at `https://your-project.vercel.app` and your Studio Admin is at `https://your-project.vercel.app/admin`.
 
 ### Option B — Deploy Directly from Terminal (No GitHub Needed)
 ```powershell

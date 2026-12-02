@@ -1,32 +1,41 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Calculator,
   Check,
-  Copy,
+  CloudUpload,
   Download,
-  Eye,
-  EyeOff,
   ImagePlus,
   LayoutGrid,
-  Lock,
   LogOut,
+  Mail,
   Pencil,
   Plus,
-  RotateCcw,
   Search,
   Sparkles,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
-import { BRAND_CONFIG, CATEGORIES, formatKES } from '../data/tuftlyConfig';
+import { CATEGORIES, formatKES } from '../data/tuftlyConfig';
 import {
   CATEGORY_LABELS,
-  compressImageFile,
-  isAdminSessionUnlocked,
-  setAdminSessionUnlocked,
+  clearLegacyLocalCatalog,
+  deleteProduct,
+  importProducts,
+  readLegacyLocalCatalog,
+  saveProduct,
+  uploadProductPhoto,
+  uploadPublicImage,
 } from '../data/productStore';
+import {
+  checkIsAdmin,
+  onAdminAuthChange,
+  sendAdminSignInLink,
+  signOutAdmin,
+  takeAuthErrorFromUrl,
+} from '../data/adminAuth';
+import { PRODUCT_IMAGES_BUCKET, isSupabaseConfigured } from '../lib/supabase';
 import StatusPosterStudio from './StatusPosterStudio.jsx';
 import TuftingToolkit from './TuftingToolkit.jsx';
 
@@ -59,23 +68,24 @@ function createEmptyForm() {
   };
 }
 
-export default function AdminPage({
-  products,
-  onSaveProducts,
-  onResetProducts,
-  onExitAdmin,
-}) {
-  const [unlocked, setUnlocked] = useState(() => isAdminSessionUnlocked());
-  const [passcodeInput, setPasscodeInput] = useState('');
-  const [showPasscode, setShowPasscode] = useState(false);
-  const [authError, setAuthError] = useState('');
+export default function AdminPage({ products, onRefreshProducts, onExitAdmin }) {
+  // 'checking' | 'signed-out' | 'not-admin' | 'admin' | 'unconfigured'
+  const [authState, setAuthState] = useState(
+    isSupabaseConfigured ? 'checking' : 'unconfigured'
+  );
+  const [sessionEmail, setSessionEmail] = useState('');
+  const [emailInput, setEmailInput] = useState('');
+  const [linkSentTo, setLinkSentTo] = useState('');
+  const [sendingLink, setSendingLink] = useState(false);
+  const [authError, setAuthError] = useState(() => takeAuthErrorFromUrl());
 
   const [filterCat, setFilterCat] = useState('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [form, setForm] = useState(createEmptyForm);
   const [confirmDeleteId, setConfirmDeleteId] = useState(null);
-  const [confirmReset, setConfirmReset] = useState(false);
   const [uploadingImage, setUploadingImage] = useState(false);
+  const [busyMessage, setBusyMessage] = useState('');
+  const [legacyProducts, setLegacyProducts] = useState(() => readLegacyLocalCatalog());
   const [toast, setToast] = useState(null);
   const [adminTab, setAdminTab] = useState('catalog');
   const [posterProduct, setPosterProduct] = useState(null);
@@ -89,21 +99,68 @@ export default function AdminPage({
     window.__tuftlyToastTimer = window.setTimeout(() => setToast(null), 4000);
   };
 
-  const handleUnlock = (e) => {
+  // Track the Supabase session (including one arriving from an emailed sign-in link)
+  useEffect(() => {
+    if (!isSupabaseConfigured) return undefined;
+    let active = true;
+    const unsubscribe = onAdminAuthChange(async (session) => {
+      if (!active) return;
+      if (!session) {
+        setSessionEmail('');
+        setAuthState('signed-out');
+        return;
+      }
+      setSessionEmail(session.user?.email || '');
+      try {
+        const isAdmin = await checkIsAdmin();
+        if (!active) return;
+        setAuthState(isAdmin ? 'admin' : 'not-admin');
+        if (isAdmin) {
+          setLinkSentTo('');
+          onRefreshProducts().catch(() => {});
+        }
+      } catch {
+        if (!active) return;
+        setAuthState('signed-out');
+        setAuthError('Could not confirm your studio access. Check your connection and try again.');
+      }
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [onRefreshProducts]);
+
+  const handleSendLink = async (e) => {
     e.preventDefault();
-    if (passcodeInput.trim() === BRAND_CONFIG.adminPasscode) {
-      setAdminSessionUnlocked(true);
-      setUnlocked(true);
-      setAuthError('');
-      setPasscodeInput('');
-    } else {
-      setAuthError('Incorrect studio passcode. Please try again.');
+    const email = emailInput.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      setAuthError('Please enter a valid email address.');
+      return;
+    }
+    setSendingLink(true);
+    setAuthError('');
+    try {
+      await sendAdminSignInLink(email);
+      setLinkSentTo(email);
+    } catch (err) {
+      setAuthError(err.message);
+    } finally {
+      setSendingLink(false);
     }
   };
 
-  const handleSignOut = () => {
-    setAdminSessionUnlocked(false);
-    setUnlocked(false);
+  const handleSignOut = async () => {
+    await signOutAdmin();
+    setAuthState('signed-out');
+  };
+
+  const refreshAfterChange = async () => {
+    try {
+      await onRefreshProducts();
+    } catch {
+      showToast('Saved, but could not reload the catalog. Refresh the page to see it.', 'error');
+    }
   };
 
   const stats = useMemo(
@@ -134,9 +191,9 @@ export default function AdminPage({
     if (!file) return;
     setUploadingImage(true);
     try {
-      const compressed = await compressImageFile(file);
-      setForm((prev) => ({ ...prev, image: compressed }));
-      showToast('Photo uploaded and optimized for fast loading.');
+      const publicUrl = await uploadProductPhoto(file, form.name);
+      setForm((prev) => ({ ...prev, image: publicUrl }));
+      showToast('Photo optimized and uploaded to your studio storage.');
     } catch (err) {
       showToast(err.message || 'Could not process image.', 'error');
     } finally {
@@ -201,8 +258,9 @@ export default function AdminPage({
     if (formEl) formEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
-  const handleSubmitForm = (e) => {
+  const handleSubmitForm = async (e) => {
     e.preventDefault();
+    if (busyMessage) return;
     const trimmedName = form.name.trim();
     if (!trimmedName) {
       showToast('Please enter a piece name.', 'error');
@@ -240,14 +298,22 @@ export default function AdminPage({
       sizes: validSizes,
     };
 
-    const nextProducts = form.id
-      ? products.map((item) => (item.id === form.id ? newRecord : item))
-      : [newRecord, ...products];
-
-    const result = onSaveProducts(nextProducts);
-    if (result?.ok === false) {
-      showToast(result.error, 'error');
+    setBusyMessage(form.id ? 'Saving changes…' : 'Publishing piece…');
+    try {
+      if (newRecord.image.startsWith('data:')) {
+        newRecord.image = await uploadPublicImage(
+          PRODUCT_IMAGES_BUCKET,
+          `${newRecord.id}-${Date.now().toString(36)}.jpg`,
+          newRecord.image
+        );
+      }
+      await saveProduct(newRecord);
+      await refreshAfterChange();
+    } catch (err) {
+      showToast(`Could not save "${newRecord.name}": ${err.message}`, 'error');
       return;
+    } finally {
+      setBusyMessage('');
     }
 
     showToast(
@@ -258,9 +324,17 @@ export default function AdminPage({
     setForm(createEmptyForm());
   };
 
-  const handleConfirmRemove = (product) => {
-    const nextProducts = products.filter((p) => p.id !== product.id);
-    onSaveProducts(nextProducts);
+  const handleConfirmRemove = async (product) => {
+    setBusyMessage(`Removing "${product.name}"…`);
+    try {
+      await deleteProduct(product.id);
+      await refreshAfterChange();
+    } catch (err) {
+      showToast(`Could not remove "${product.name}": ${err.message}`, 'error');
+      return;
+    } finally {
+      setBusyMessage('');
+    }
     setConfirmDeleteId(null);
     if (form.id === product.id) {
       setForm(createEmptyForm());
@@ -285,36 +359,139 @@ export default function AdminPage({
     const file = e.target.files?.[0];
     if (!file) return;
     const reader = new FileReader();
-    reader.onload = () => {
+    reader.onload = async () => {
+      let parsed;
       try {
-        const parsed = JSON.parse(reader.result);
+        parsed = JSON.parse(reader.result);
         if (!Array.isArray(parsed)) throw new Error('Invalid format');
-        const res = onSaveProducts(parsed);
-        if (res?.ok === false) {
-          showToast(res.error, 'error');
-        } else {
-          showToast(`Imported ${parsed.length} pieces into your catalog.`);
-        }
       } catch {
         showToast('Could not import file — please select a valid Tuftly JSON export.', 'error');
+        if (importInputRef.current) importInputRef.current.value = '';
+        return;
+      }
+      try {
+        setBusyMessage(`Importing ${parsed.length} pieces…`);
+        const count = await importProducts(parsed, (n) =>
+          setBusyMessage(`Importing pieces… ${n} / ${parsed.length}`)
+        );
+        await refreshAfterChange();
+        showToast(`Imported ${count} pieces into your catalog.`);
+      } catch (err) {
+        showToast(`Import stopped: ${err.message}`, 'error');
+        await refreshAfterChange();
       } finally {
+        setBusyMessage('');
         if (importInputRef.current) importInputRef.current.value = '';
       }
     };
     reader.readAsText(file);
   };
 
-  const handleCopyConfigSnippet = async () => {
-    const snippet = `export const PRODUCTS = ${JSON.stringify(products, null, 2)};`;
+  const handleImportLegacyCatalog = async () => {
+    if (!legacyProducts?.length) return;
     try {
-      await navigator.clipboard.writeText(snippet);
-      showToast('Copied PRODUCTS code — paste into src/data/tuftlyConfig.js to publish permanently.');
-    } catch {
-      showToast('Could not access clipboard. Use Export JSON instead.', 'error');
+      setBusyMessage(`Moving ${legacyProducts.length} pieces to the database…`);
+      const count = await importProducts(legacyProducts, (n) =>
+        setBusyMessage(`Moving pieces to the database… ${n} / ${legacyProducts.length}`)
+      );
+      clearLegacyLocalCatalog();
+      setLegacyProducts(null);
+      await refreshAfterChange();
+      showToast(`Moved ${count} pieces from this browser into your database.`);
+    } catch (err) {
+      showToast(`Could not finish moving pieces: ${err.message}`, 'error');
+      await refreshAfterChange();
+    } finally {
+      setBusyMessage('');
     }
   };
 
-  if (!unlocked) {
+  if (authState !== 'admin') {
+    const muted = { color: 'var(--ink-secondary)', fontSize: '0.92rem', margin: '0 0 1.65rem' };
+    let body;
+
+    if (authState === 'unconfigured') {
+      body = (
+        <p style={muted}>
+          The studio database isn&apos;t connected on this site yet. Add{' '}
+          <code>VITE_SUPABASE_URL</code> and <code>VITE_SUPABASE_PUBLISHABLE_KEY</code> to
+          the hosting environment variables, then redeploy.
+        </p>
+      );
+    } else if (authState === 'checking') {
+      body = <p style={muted}>Checking your studio access…</p>;
+    } else if (authState === 'not-admin') {
+      body = (
+        <>
+          <p style={muted}>
+            You&apos;re signed in as <strong>{sessionEmail}</strong>, but this account
+            doesn&apos;t have Studio Admin access.
+          </p>
+          <button type="button" className="btn btn-primary" style={{ width: '100%' }} onClick={handleSignOut}>
+            <LogOut size={15} />
+            Sign out
+          </button>
+        </>
+      );
+    } else if (linkSentTo) {
+      body = (
+        <>
+          <p style={muted}>
+            We sent a sign-in link to <strong>{linkSentTo}</strong>. Open the email and tap{' '}
+            <strong>Sign in</strong> — you&apos;ll come straight back to the Studio Admin.
+            Check your spam folder if it doesn&apos;t arrive within a minute.
+          </p>
+          <button
+            type="button"
+            className="btn btn-outline btn-sm"
+            onClick={() => {
+              setLinkSentTo('');
+              setAuthError('');
+            }}
+          >
+            Use a different email
+          </button>
+        </>
+      );
+    } else {
+      body = (
+        <>
+          <p style={muted}>
+            Enter your studio email and we&apos;ll send you a secure sign-in link to add,
+            edit, or remove rugs, wall art, and handbags.
+          </p>
+          <form onSubmit={handleSendLink} className="admin-auth-form">
+            <div className="admin-input-wrap">
+              <Mail size={16} className="admin-input-icon" />
+              <input
+                type="email"
+                value={emailInput}
+                onChange={(e) => {
+                  setEmailInput(e.target.value);
+                  if (authError) setAuthError('');
+                }}
+                placeholder="you@example.com"
+                className="admin-input has-icon"
+                autoComplete="email"
+                autoFocus
+              />
+            </div>
+
+            {authError && <div className="admin-error-text">{authError}</div>}
+
+            <button
+              type="submit"
+              className="btn btn-primary"
+              style={{ width: '100%' }}
+              disabled={sendingLink}
+            >
+              {sendingLink ? 'Sending link…' : 'Email Me a Sign-in Link'}
+            </button>
+          </form>
+        </>
+      );
+    }
+
     return (
       <div className="admin-auth-page">
         <div className="admin-auth-card">
@@ -329,40 +506,12 @@ export default function AdminPage({
           <h1 className="serif-display" style={{ fontSize: '2.3rem', margin: '0.6rem 0 0.5rem' }}>
             Tuftly Catalog Admin
           </h1>
-          <p style={{ color: 'var(--ink-secondary)', fontSize: '0.92rem', margin: '0 0 1.65rem' }}>
-            Enter your studio passcode to add, edit, or remove rugs, wall art, and handbags.
-          </p>
 
-          <form onSubmit={handleUnlock} className="admin-auth-form">
-            <div className="admin-input-wrap">
-              <Lock size={16} className="admin-input-icon" />
-              <input
-                type={showPasscode ? 'text' : 'password'}
-                value={passcodeInput}
-                onChange={(e) => {
-                  setPasscodeInput(e.target.value);
-                  if (authError) setAuthError('');
-                }}
-                placeholder="Enter studio passcode"
-                className="admin-input has-icon"
-                autoFocus
-              />
-              <button
-                type="button"
-                className="admin-eye-btn"
-                onClick={() => setShowPasscode((v) => !v)}
-                aria-label={showPasscode ? 'Hide passcode' : 'Show passcode'}
-              >
-                {showPasscode ? <EyeOff size={16} /> : <Eye size={16} />}
-              </button>
-            </div>
+          {body}
 
-            {authError && <div className="admin-error-text">{authError}</div>}
-
-            <button type="submit" className="btn btn-primary" style={{ width: '100%' }}>
-              Unlock Studio Admin
-            </button>
-          </form>
+          {authState !== 'signed-out' && authError && (
+            <div className="admin-error-text" style={{ marginTop: '1rem' }}>{authError}</div>
+          )}
 
           <button
             type="button"
@@ -408,10 +557,10 @@ export default function AdminPage({
               type="button"
               className="btn btn-outline btn-sm"
               onClick={handleSignOut}
-              title="Lock Studio Admin"
+              title={sessionEmail ? `Signed in as ${sessionEmail}` : 'Sign out'}
             >
               <LogOut size={15} />
-              Lock
+              Sign out
             </button>
           </div>
         </div>
@@ -429,6 +578,39 @@ export default function AdminPage({
               aria-label="Dismiss notification"
             >
               <X size={14} />
+            </button>
+          </div>
+        )}
+
+        {busyMessage && (
+          <div className="admin-toast success" role="status">
+            <CloudUpload size={16} />
+            <span>{busyMessage}</span>
+          </div>
+        )}
+
+        {legacyProducts?.length > 0 && (
+          <div className="admin-toast success" role="status" style={{ flexWrap: 'wrap' }}>
+            <CloudUpload size={16} />
+            <span style={{ flex: 1, minWidth: 220 }}>
+              This browser still has {legacyProducts.length} pieces saved from before the
+              database. Move them in so they show on every device? Pieces already in the
+              database are replaced with this browser&apos;s version.
+            </span>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled={Boolean(busyMessage)}
+              onClick={handleImportLegacyCatalog}
+            >
+              Move to Database
+            </button>
+            <button
+              type="button"
+              className="btn btn-outline btn-sm"
+              onClick={() => setLegacyProducts(null)}
+            >
+              Not now
             </button>
           </div>
         )}
@@ -604,6 +786,7 @@ export default function AdminPage({
                             <button
                               type="button"
                               className="btn btn-sm admin-danger-btn"
+                              disabled={Boolean(busyMessage)}
                               onClick={() => handleConfirmRemove(product)}
                             >
                               Remove
@@ -698,50 +881,6 @@ export default function AdminPage({
                   style={{ display: 'none' }}
                   onChange={handleImportJson}
                 />
-                <button
-                  type="button"
-                  className="quick-size-btn"
-                  onClick={handleCopyConfigSnippet}
-                  title="Copy updated PRODUCTS array for tuftlyConfig.js before deploying"
-                >
-                  <Copy size={13} style={{ marginRight: 5, verticalAlign: '-2px' }} />
-                  Copy Code
-                </button>
-                {confirmReset ? (
-                  <>
-                    <button
-                      type="button"
-                      className="quick-size-btn active"
-                      onClick={() => {
-                        onResetProducts();
-                        setForm(createEmptyForm());
-                        setConfirmReset(false);
-                        showToast('Catalog restored to starter collection.');
-                      }}
-                    >
-                      Confirm Reset
-                    </button>
-                    <button
-                      type="button"
-                      className="quick-size-btn"
-                      onClick={() => setConfirmReset(false)}
-                    >
-                      Cancel
-                    </button>
-                  </>
-                ) : (
-                  <button
-                    type="button"
-                    className="quick-size-btn"
-                    onClick={() => setConfirmReset(true)}
-                  >
-                    <RotateCcw
-                      size={13}
-                      style={{ marginRight: 5, verticalAlign: '-2px' }}
-                    />
-                    Reset Defaults
-                  </button>
-                )}
               </div>
             </div>
           </section>
@@ -784,7 +923,7 @@ export default function AdminPage({
                       disabled={uploadingImage}
                     >
                       <ImagePlus size={15} />
-                      {uploadingImage ? 'Optimizing Photo...' : 'Upload Photo from Device'}
+                      {uploadingImage ? 'Uploading Photo...' : 'Upload Photo from Device'}
                     </button>
                     <input
                       ref={fileInputRef}
@@ -1013,8 +1152,17 @@ export default function AdminPage({
               </div>
 
               <div className="admin-form-submit-row">
-                <button type="submit" className="btn btn-primary" style={{ flex: 1 }}>
-                  {form.id ? 'Save Changes to Storefront' : 'Publish Piece to Storefront'}
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  style={{ flex: 1 }}
+                  disabled={Boolean(busyMessage) || uploadingImage}
+                >
+                  {busyMessage
+                    ? busyMessage
+                    : form.id
+                      ? 'Save Changes to Storefront'
+                      : 'Publish Piece to Storefront'}
                 </button>
               </div>
             </form>

@@ -7,15 +7,20 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import { buildWhatsAppUrl, formatKES } from '../data/tuftlyConfig';
+import { fetchClientQuote } from '../data/studioRecords';
 
 export default function FloorSpaceViewer({ onBackToSite }) {
-  const params = new URLSearchParams(window.location.search);
-  const widthCm = Number(params.get('w')) || 100;
-  const heightCm = Number(params.get('h')) || 70;
-  const clientName = params.get('client') || '';
-  const priceKES = Number(params.get('price')) || 0;
+  const [params] = useState(() => new URLSearchParams(window.location.search));
   const qid = params.get('qid') || '';
   const urlImg = params.get('img') || '';
+  // Start from the QR link's parameters; the saved quote (if any) replaces them.
+  const [quoteInfo, setQuoteInfo] = useState(() => ({
+    widthCm: Number(params.get('w')) || 100,
+    heightCm: Number(params.get('h')) || 70,
+    clientName: params.get('client') || '',
+    priceKES: Number(params.get('price')) || 0,
+  }));
+  const { widthCm, heightCm, clientName, priceKES } = quoteInfo;
 
   const [rugSrc, setRugSrc] = useState(() => {
     if (qid) {
@@ -55,6 +60,32 @@ export default function FloorSpaceViewer({ onBackToSite }) {
   };
 
   useEffect(() => () => stopCamera(), []);
+
+  // Load the saved quote so the QR works on any phone, not just the studio's.
+  useEffect(() => {
+    if (!qid) return undefined;
+    let cancelled = false;
+    fetchClientQuote(qid)
+      .then((quote) => {
+        if (cancelled || !quote) return;
+        setQuoteInfo((prev) => ({
+          widthCm: quote.width_cm || prev.widthCm,
+          heightCm: quote.height_cm || prev.heightCm,
+          clientName: quote.customer_name || prev.clientName,
+          priceKES: quote.price_kes || prev.priceKES,
+        }));
+        if (quote.rug_image_url) {
+          // Keep a rug the customer uploaded themselves.
+          setRugSrc((current) => (current.startsWith('blob:') ? current : quote.rug_image_url));
+        }
+      })
+      .catch(() => {
+        // Offline or not found: keep the link's own details.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [qid]);
 
   const startFloorCamera = async () => {
     setCameraError('');

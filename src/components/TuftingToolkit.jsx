@@ -15,6 +15,8 @@ import {
   X,
 } from 'lucide-react';
 import { formatKES } from '../data/tuftlyConfig';
+import { saveClientQuote } from '../data/studioRecords';
+import { isSupabaseConfigured } from '../lib/supabase';
 import {
   buildSpacePreviewUrl,
   calculateYarnRequirements,
@@ -24,6 +26,9 @@ import {
 import TrueScaleProjector from './TrueScaleProjector.jsx';
 
 const SIZE_PRESETS_CM = [40, 60, 80, 100, 120, 160];
+
+const newQuoteId = () =>
+  `q-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 
 export default function TuftingToolkit({ initialProduct, onNotify }) {
   const [activeSubTool, setActiveSubTool] = useState('stencil'); // 'stencil' | 'yarn' | 'quote'
@@ -62,7 +67,11 @@ export default function TuftingToolkit({ initialProduct, onNotify }) {
   const [gramsPerSqm, setGramsPerSqm] = useState(1350);
 
   // Client Quote settings
-  const [quoteId] = useState(() => `q-${Date.now().toString(36)}`);
+  const [quoteId, setQuoteId] = useState(newQuoteId);
+  // 'idle' | 'saving' | 'saved' | 'error' — online copy that powers the QR floor preview
+  const [quoteSaveState, setQuoteSaveState] = useState('idle');
+  const [savedTick, setSavedTick] = useState(0);
+  const savedQuoteRef = useRef(null);
   const [customerName, setCustomerName] = useState('');
   const [quotePriceKES, setQuotePriceKES] = useState(12500);
   const [deliveryTime, setDeliveryTime] = useState('10 – 14 days');
@@ -195,6 +204,73 @@ export default function TuftingToolkit({ initialProduct, onNotify }) {
     [colors, widthCm, heightCm, gramsPerSqm, gramsPerRoll, pricePerRoll]
   );
 
+  // Fingerprint of everything printed on the quote sheet
+  const quoteSignature = JSON.stringify([
+    customerName.trim(),
+    widthCm,
+    heightCm,
+    quotePriceKES,
+    deliveryTime,
+    validDays,
+    customerNotes,
+    publicImgPath,
+    rugPreviewUrl.length,
+    rugPreviewUrl.slice(-48),
+  ]);
+
+  // Once a quote is saved online, any edit starts a new quote id so a sheet
+  // already sent to a client keeps showing exactly what they were quoted.
+  useEffect(() => {
+    const saved = savedQuoteRef.current;
+    if (saved && saved.id === quoteId && saved.signature !== quoteSignature) {
+      setQuoteId(newQuoteId());
+      setQuoteSaveState('idle');
+    }
+  }, [quoteSignature, quoteId, savedTick]);
+
+  // Save the quote + rug preview online (fire-and-forget, so downloads,
+  // print pop-ups and share sheets still open instantly).
+  const persistQuote = () => {
+    if (!isSupabaseConfigured || !rugPreviewUrl) return;
+    const saved = savedQuoteRef.current;
+    if (saved && saved.id === quoteId && saved.signature === quoteSignature) return;
+    const id = quoteId;
+    const signature = quoteSignature;
+    setQuoteSaveState('saving');
+    saveClientQuote({
+      id,
+      customerName: customerName.trim(),
+      productId: initialProduct?.id,
+      widthCm,
+      heightCm,
+      priceKES: quotePriceKES,
+      deliveryTime,
+      validDays,
+      notes: customerNotes,
+      rugImageDataUrl: rugPreviewUrl,
+      publicImageUrl: publicImgPath,
+      colors,
+      yarnBreakdown: yarnCalc,
+    })
+      .then(() => {
+        savedQuoteRef.current = { id, signature };
+        try {
+          window.localStorage.setItem(`tuftly_quote_img_${id}`, rugPreviewUrl);
+        } catch {
+          // ignore quota
+        }
+        setQuoteSaveState('saved');
+        setSavedTick((t) => t + 1);
+      })
+      .catch((err) => {
+        setQuoteSaveState('error');
+        onNotify?.(
+          `Quote saved on this device, but not online (${err.message}). The QR will only work here.`,
+          'error'
+        );
+      });
+  };
+
   // Render Client Quote sheet whenever quote tab is active or quote inputs change
   useEffect(() => {
     const url = buildSpacePreviewUrl({
@@ -259,6 +335,7 @@ export default function TuftingToolkit({ initialProduct, onNotify }) {
 
   const handleDownloadQuoteImage = () => {
     if (!quoteCanvasRef.current) return;
+    persistQuote();
     quoteCanvasRef.current.toBlob((blob) => {
       if (!blob) return;
       const url = URL.createObjectURL(blob);
@@ -276,6 +353,7 @@ export default function TuftingToolkit({ initialProduct, onNotify }) {
 
   const handleSaveQuotePdf = () => {
     if (!quoteCanvasRef.current) return;
+    persistQuote();
     const dataUrl = quoteCanvasRef.current.toDataURL('image/jpeg', 0.95);
     const win = window.open('', '_blank');
     if (!win) {
@@ -301,6 +379,7 @@ export default function TuftingToolkit({ initialProduct, onNotify }) {
 
   const handleShareQuoteWhatsApp = () => {
     if (!quoteCanvasRef.current) return;
+    persistQuote();
     quoteCanvasRef.current.toBlob(async (blob) => {
       if (!blob) return;
       const file = new File([blob], 'Tuftly_Quote.png', { type: 'image/png' });
@@ -868,6 +947,24 @@ export default function TuftingToolkit({ initialProduct, onNotify }) {
                 </button>
               )}
             </div>
+            {isSupabaseConfigured && (
+              <p
+                role="status"
+                style={{
+                  margin: '0.7rem 0 0',
+                  fontSize: '0.8rem',
+                  color: quoteSaveState === 'error' ? '#B4463F' : 'var(--ink-muted)',
+                }}
+              >
+                {quoteSaveState === 'saving' && 'Saving quote online…'}
+                {quoteSaveState === 'saved' &&
+                  '✓ Saved online — the QR code opens this rug on any phone.'}
+                {quoteSaveState === 'error' &&
+                  "Couldn't save online — the QR only works on this device."}
+                {quoteSaveState === 'idle' &&
+                  'Saving, printing or sharing also stores this quote online so the QR works on any phone.'}
+              </p>
+            )}
           </section>
 
           <section className="admin-panel">
@@ -967,7 +1064,7 @@ export default function TuftingToolkit({ initialProduct, onNotify }) {
 
               <div className="admin-field">
                 <label className="admin-label">
-                  Optional Hosted Rug Image URL (For Cross-Device QR Scan)
+                  Fallback Rug Image URL (optional — the rug preview is uploaded automatically)
                 </label>
                 <input
                   type="text"

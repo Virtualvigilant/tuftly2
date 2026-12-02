@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { MessageCircle } from 'lucide-react';
 import Navbar from './components/Navbar.jsx';
 import Hero from './components/Hero.jsx';
@@ -10,11 +10,7 @@ import Footer from './components/Footer.jsx';
 import AdminPage from './components/AdminPage.jsx';
 import FloorSpaceViewer from './components/FloorSpaceViewer.jsx';
 import { buildWhatsAppUrl } from './data/tuftlyConfig.js';
-import {
-  loadCatalogProducts,
-  resetCatalogProducts,
-  saveCatalogProducts,
-} from './data/productStore.js';
+import { fetchCatalogProducts, getInitialCatalog } from './data/productStore.js';
 
 function getCurrentRoute() {
   const path = window.location.pathname.replace(/\/+$/, '');
@@ -26,7 +22,7 @@ function getCurrentRoute() {
 
 export default function App() {
   const [activeCategory, setActiveCategory] = useState('all');
-  const [products, setProducts] = useState(() => loadCatalogProducts());
+  const [products, setProducts] = useState(() => getInitialCatalog());
   const [route, setRoute] = useState(() => getCurrentRoute());
 
   useEffect(() => {
@@ -39,18 +35,16 @@ export default function App() {
     };
   }, []);
 
-  const handleSaveProducts = (nextProducts) => {
-    const res = saveCatalogProducts(nextProducts);
-    if (res.ok) {
-      setProducts(nextProducts);
-    }
-    return res;
-  };
+  // Load the live catalog from Supabase; keep the cached/starter catalog on failure.
+  const refreshProducts = useCallback(async () => {
+    const next = await fetchCatalogProducts();
+    setProducts(next);
+    return next;
+  }, []);
 
-  const handleResetProducts = () => {
-    const defaults = resetCatalogProducts();
-    setProducts(defaults);
-  };
+  useEffect(() => {
+    refreshProducts().catch(() => {});
+  }, [refreshProducts]);
 
   const goHome = () => {
     window.history.pushState({}, '', '/');
@@ -67,8 +61,7 @@ export default function App() {
     return (
       <AdminPage
         products={products}
-        onSaveProducts={handleSaveProducts}
-        onResetProducts={handleResetProducts}
+        onRefreshProducts={refreshProducts}
         onExitAdmin={goHome}
       />
     );

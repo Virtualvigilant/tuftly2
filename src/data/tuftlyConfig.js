@@ -17,8 +17,7 @@ export const BRAND_CONFIG = {
   currency: 'KSh',
   hours: 'Mon – Sat · 9:00 AM – 6:00 PM EAT',
   depositNote: '50% deposit via M-Pesa or Bank Transfer to begin crafting',
-  // Passcode to unlock the Studio Admin page (visit /#admin)
-  adminPasscode: 'tuftly2026',
+  // Studio Admin (/admin) sign-in is by emailed link via Supabase — see README.
 };
 
 export function formatKES(amount) {
